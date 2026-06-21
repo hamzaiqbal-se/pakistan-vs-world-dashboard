@@ -6,6 +6,8 @@ import pandas as pd
 import plotly.express as px
 import requests
 import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
 
 st.set_page_config(
     page_title="Pakistan vs World",
@@ -36,7 +38,6 @@ def get_all_countries():
 
     country_list = {}
     for c in data[1]:
-        # skip aggregates like "World", "Arab World" - keep only real countries
         if c["region"]["value"] != "Aggregates":
             country_list[c["name"]] = c["id"]
 
@@ -117,7 +118,6 @@ for i, row in latest_values.iterrows():
 
 st.markdown("---")
 
-# raw data
 with st.expander("Show Raw Data"):
     st.dataframe(combined_df)
     st.write("Shape:", combined_df.shape)
@@ -158,6 +158,84 @@ st.plotly_chart(fig2, use_container_width=True)
 
 st.markdown("---")
 
+# ── ML: COUNTRY CLUSTERING (K-MEANS) ────────────────────
+st.subheader("🔮 Group Countries by Development Pattern")
+st.markdown("Using K-Means Clustering (unsupervised ML) to group countries with similar development profiles")
+
+@st.cache_data
+def get_clustering_data(country_dict):
+    # pull a fixed set of indicators for every country, for the most recent year available
+    cluster_indicators = {
+        "GDP per Capita": "NY.GDP.PCAP.CD",
+        "Life Expectancy": "SP.DYN.LE00.IN",
+        "Internet Users %": "IT.NET.USER.ZS",
+        "Unemployment %": "SL.UEM.TOTL.ZS"
+    }
+
+    rows = []
+    for country_name, code in country_dict.items():
+        row = {"country": country_name}
+        valid = True
+        for label, ind_code in cluster_indicators.items():
+            df = get_world_bank_data(code, ind_code)
+            if df.empty:
+                valid = False
+                break
+            row[label] = df.sort_values("year").iloc[-1]["value"]
+        if valid:
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+# limit to selected countries + Pakistan (always include Pakistan as reference point)
+cluster_countries = list(set(selected_countries + ["Pakistan"]))
+
+if len(cluster_countries) < 3:
+    st.info("Select at least 3 countries from the sidebar to see clustering (need enough points to form groups).")
+else:
+    cluster_dict = {name: countries[name] for name in cluster_countries}
+    cluster_df = get_clustering_data(cluster_dict)
+
+    if cluster_df.shape[0] < 3:
+        st.warning("Not enough complete data for the selected countries to run clustering.")
+    else:
+        feature_cols = ["GDP per Capita", "Life Expectancy", "Internet Users %", "Unemployment %"]
+
+        # scale features so GDP (in thousands) doesn't dominate life expectancy (in tens)
+        scaler = StandardScaler()
+        scaled_features = scaler.fit_transform(cluster_df[feature_cols])
+
+        # choose number of clusters - can't have more clusters than data points
+        n_clusters = min(3, cluster_df.shape[0])
+
+        kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
+        cluster_df["Cluster"] = kmeans.fit_predict(scaled_features).astype(str)
+
+        fig3 = px.scatter(
+            cluster_df,
+            x="GDP per Capita",
+            y="Life Expectancy",
+            color="Cluster",
+            size="Internet Users %",
+            hover_name="country",
+            title="Country Clusters by Development Profile",
+            text="country"
+        )
+        fig3.update_traces(textposition="top center")
+        st.plotly_chart(fig3, use_container_width=True)
+
+        pak_cluster = cluster_df[cluster_df["country"] == "Pakistan"]["Cluster"].values
+        if len(pak_cluster) > 0:
+            same_group = cluster_df[cluster_df["Cluster"] == pak_cluster[0]]["country"].tolist()
+            same_group = [c for c in same_group if c != "Pakistan"]
+            if same_group:
+                st.success(f"🇵🇰 Pakistan is grouped with: **{', '.join(same_group)}** — based on similar GDP, life expectancy, internet access, and unemployment patterns")
+            else:
+                st.info("🇵🇰 Pakistan forms its own distinct cluster among the selected countries")
+
+        st.info("⚠️ Note: K-Means groups countries based on patterns in the data alone — it doesn't know what the groups 'mean'. With only 4 features and a small country sample, clusters are illustrative rather than definitive.")
+
+st.markdown("---")
+
 # ── KEY INSIGHTS ─────────────────────────────────────────
 st.subheader("Key Insights")
 
@@ -182,4 +260,4 @@ with col2:
 
 st.markdown("---")
 st.markdown("**Data Source:** World Bank Open Data API (Free, Live, 190+ Countries)")
-st.markdown("**Built with:** Python, Streamlit, Pandas, Numpy, Plotly, Requests")
+st.markdown("**Built with:** Python, Streamlit, Pandas, Numpy, Plotly, Requests, Scikit-learn")
